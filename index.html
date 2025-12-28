@@ -1,0 +1,814 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <title>Aesthetic Golden Christmas Tree</title>
+    <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@1,600&display=swap"
+        rel="stylesheet">
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background: #000;
+        }
+
+        #title {
+            position: absolute;
+            top: 8%;
+            width: 100%;
+            text-align: center;
+            color: #fcf3cf;
+            font-family: 'Playfair Display', serif;
+            font-size: 5rem;
+            letter-spacing: 5px;
+            text-shadow: 0 0 20px rgba(255, 215, 0, 0.8);
+            pointer-events: none;
+            z-index: 10;
+        }
+
+        #webcam {
+            position: fixed;
+            bottom: 10px;
+            left: 10px;
+            width: 140px;
+            transform: scaleX(-1);
+            border-radius: 10px;
+            opacity: 0.7;
+            border: 1px solid #d4af37;
+            filter: brightness(1.5) contrast(1.2);
+        }
+
+        #pinch-image {
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            max-width: 80vw;
+            max-height: 80vh;
+            border-radius: 20px;
+            box-shadow: 0 0 40px rgba(255, 215, 0, 0.8);
+            opacity: 0;
+            visibility: hidden;
+            transition: opacity 0.3s ease, visibility 0.3s ease;
+            z-index: 100;
+            pointer-events: none;
+        }
+
+        #pinch-image.show {
+            opacity: 1;
+            visibility: visible;
+        }
+
+        #thumbnail-gallery {
+            position: fixed;
+            bottom: 60px;
+            left: 50%;
+            transform: translateX(-50%);
+            display: flex;
+            gap: 10px;
+            z-index: 50;
+            padding: 10px;
+            background: rgba(0, 0, 0, 0.5);
+            border-radius: 15px;
+            backdrop-filter: blur(10px);
+            opacity: 0;
+            visibility: hidden;
+            transition: opacity 0.3s ease, visibility 0.3s ease;
+        }
+
+        #thumbnail-gallery.show {
+            opacity: 1;
+            visibility: visible;
+        }
+
+        #thumbnail-gallery.hidden {
+            opacity: 0;
+            visibility: hidden;
+        }
+
+        .thumbnail {
+            width: 80px;
+            height: 80px;
+            object-fit: cover;
+            border-radius: 8px;
+            cursor: pointer;
+            border: 2px solid transparent;
+            transition: all 0.3s ease;
+            opacity: 0.6;
+        }
+
+        .thumbnail:hover,
+        .thumbnail.selected {
+            border-color: #ffd700;
+            opacity: 1;
+            transform: scale(1.1);
+            box-shadow: 0 0 20px rgba(255, 215, 0, 0.8);
+        }
+    </style>
+</head>
+
+<body>
+
+    <div id="title">MERRY CHRISTMAS</div>
+    <video id="webcam" autoplay playsinline></video>
+    <canvas id="tree-canvas"></canvas>
+    <div id="thumbnail-gallery"></div>
+    <img id="pinch-image" src="" alt="Pinch to view image">
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+        import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+        import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+
+        // --- Config ---
+        const COUNT = 1200;
+        const objects = [];
+        const initialPos = [];
+        const velocities = [];
+        let isScattered = false;
+        let isPinched = false;
+        let scatterStartTime = 0;
+        let scatterStopped = false;
+        let scatterDuration = 0;
+        let rotationX = 0, rotationY = 0;
+        let selectedImageIndex = 0;
+        const pinchImage = document.getElementById('pinch-image');
+        const thumbnailGallery = document.getElementById('thumbnail-gallery');
+
+        // Image paths - all 7 images from images folder
+        const imagePaths = [
+            'images/image1.jpg',
+            'images/image2.png',
+            'images/image3.png',
+            'images/image4.jpg',
+            'images/image5.png',
+            'images/image6.png',
+            'images/image7.jpg'
+        ];
+
+        // Create thumbnails
+        imagePaths.forEach((path, index) => {
+            const thumbnail = document.createElement('img');
+            thumbnail.src = path;
+            thumbnail.className = 'thumbnail';
+            thumbnail.dataset.index = index;
+            if (index === 0) thumbnail.classList.add('selected');
+            thumbnail.addEventListener('click', () => {
+                selectedImageIndex = index;
+                updateSelectedThumbnail();
+                updateSelectedPresent();
+                pinchImage.src = imagePaths[selectedImageIndex];
+            });
+            thumbnailGallery.appendChild(thumbnail);
+        });
+
+        // Set initial image
+        pinchImage.src = imagePaths[selectedImageIndex];
+
+        const presents = [];
+        const presentInitialPositions = []; // To store their tree positions
+        const presentVelocities = [];
+        const textureLoader = new THREE.TextureLoader();
+
+        // Helper to create a stylized gift box
+        function createGiftBox(size, boxColor, ribbonColor) {
+            const group = new THREE.Group();
+
+            // Box body
+            const boxGeo = new THREE.BoxGeometry(size, size, size);
+            const boxMat = new THREE.MeshStandardMaterial({
+                color: boxColor,
+                metalness: 0.3,
+                roughness: 0.4,
+                emissive: boxColor,
+                emissiveIntensity: 0.2
+            });
+            const box = new THREE.Mesh(boxGeo, boxMat);
+            group.add(box);
+
+            // Ribbons
+            const ribbonMat = new THREE.MeshStandardMaterial({
+                color: ribbonColor,
+                metalness: 0.5,
+                roughness: 0.3,
+                emissive: ribbonColor,
+                emissiveIntensity: 0.3
+            });
+
+            const ribbonThickness = size * 0.2;
+            const ribbonHeight = size * 1.05;
+
+            // Vertical ribbon 1
+            const rib1 = new THREE.Mesh(new THREE.BoxGeometry(ribbonThickness, ribbonHeight, ribbonHeight), ribbonMat);
+            group.add(rib1);
+
+            // Vertical ribbon 2
+            const rib2 = new THREE.Mesh(new THREE.BoxGeometry(ribbonHeight, ribbonHeight, ribbonThickness), ribbonMat);
+            group.add(rib2);
+
+            // Bow on top (simple knot)
+            const bowGroup = new THREE.Group();
+            const bowPartGeo = new THREE.TorusGeometry(size * 0.2, size * 0.05, 8, 16);
+
+            const bow1 = new THREE.Mesh(bowPartGeo, ribbonMat);
+            bow1.rotation.y = Math.PI / 4;
+            bow1.position.set(size * 0.1, size * 0.5, 0);
+            bowGroup.add(bow1);
+
+            const bow2 = new THREE.Mesh(bowPartGeo, ribbonMat);
+            bow2.rotation.y = -Math.PI / 4;
+            bow2.position.set(-size * 0.1, size * 0.5, 0);
+            bowGroup.add(bow2);
+
+            group.add(bowGroup);
+
+            return group;
+        }
+
+        function updateSelectedThumbnail() {
+            document.querySelectorAll('.thumbnail').forEach((thumb, idx) => {
+                if (idx === selectedImageIndex) {
+                    thumb.classList.add('selected');
+                } else {
+                    thumb.classList.remove('selected');
+                }
+            });
+        }
+
+        function createPresents() {
+            const palette = [
+                { box: 0xF1C40F, ribbon: 0xE74C3C },
+                { box: 0xE74C3C, ribbon: 0xF1C40F },
+                { box: 0x2E86C1, ribbon: 0xFFFFFF },
+                { box: 0x8E44AD, ribbon: 0xF1C40F },
+                { box: 0x27AE60, ribbon: 0xE74C3C },
+                { box: 0xFFFFFF, ribbon: 0x2E86C1 },
+                { box: 0xF39C12, ribbon: 0x8E44AD }
+            ];
+
+            imagePaths.forEach((path, index) => {
+                const color = palette[index % palette.length];
+                const presentGroup = createGiftBox(1, color.box, color.ribbon); // Slightly smaller to fit on tree
+
+                // Position on the conical tree surface
+                const h = 2 + Math.random() * 8; // Middle section of tree
+                const normalizedH = h / 14;
+                const maxRadius = 5.5 * (1 - normalizedH * 0.945);
+                const angle = (index / imagePaths.length) * Math.PI * 2 + Math.random(); // Spread out but predictable
+
+                const x = Math.cos(angle) * maxRadius;
+                const z = Math.sin(angle) * maxRadius;
+                const y = h - 7;
+
+                presentGroup.position.set(x, y, z);
+
+                // Random initial rotation for variety
+                presentGroup.rotation.set(
+                    Math.random() * Math.PI,
+                    Math.random() * Math.PI,
+                    Math.random() * Math.PI
+                );
+
+                treeGroup.add(presentGroup);
+                presents.push(presentGroup);
+
+                // Track separately for specific selection effects, 
+                // but ALSO add to the main objects array for scattering
+                const initialPosClone = new THREE.Vector3(x, y, z);
+                presentInitialPositions.push(initialPosClone);
+
+                // Main particle system integration
+                objects.push(presentGroup);
+                initialPos.push(initialPosClone);
+
+                const direction = new THREE.Vector3(
+                    (Math.random() - 0.5) * 2,
+                    (Math.random() - 0.5) * 2,
+                    (Math.random() - 0.5) * 2
+                ).normalize().multiplyScalar(0.4 + Math.random() * 0.2);
+                velocities.push(direction);
+                presentVelocities.push(direction);
+            });
+        }
+
+        function updateSelectedPresent() {
+            presents.forEach((presentGroup, idx) => {
+                const box = presentGroup.children[0];
+                const ribbons = [presentGroup.children[1], presentGroup.children[2]];
+                const bowItems = presentGroup.children[3].children;
+
+                if (idx === selectedImageIndex) {
+                    // Highlight selected present
+                    box.material.emissiveIntensity = 0.6;
+                    ribbons.forEach(r => r.material.emissiveIntensity = 0.8);
+                    for (let bow of bowItems) bow.material.emissiveIntensity = 0.8;
+                } else {
+                    // Normal present
+                    box.material.emissiveIntensity = 0.2;
+                    ribbons.forEach(r => r.material.emissiveIntensity = 0.3);
+                    for (let bow of bowItems) bow.material.emissiveIntensity = 0.3;
+                }
+            });
+        }
+
+        const scene = new THREE.Scene();
+        const treeGroup = new THREE.Group();
+        scene.add(treeGroup);
+
+        const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.z = 20;
+
+        const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('tree-canvas'), antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.toneMapping = THREE.ReinhardToneMapping;
+
+        // Post-Processing (The Glow)
+        const composer = new EffectComposer(renderer);
+        composer.addPass(new RenderPass(scene, camera));
+        const bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 1.5, 0.4, 0.85);
+        composer.addPass(bloomPass);
+
+        // Enhanced Lighting
+        const light1 = new THREE.PointLight(0xffd700, 60, 25);
+        light1.position.set(3, 3, 3);
+        scene.add(light1);
+        const light2 = new THREE.PointLight(0xff6b6b, 40, 25);
+        light2.position.set(-3, 2, -3);
+        scene.add(light2);
+        const light3 = new THREE.PointLight(0x4ecdc4, 35, 25);
+        light3.position.set(0, -2, 4);
+        scene.add(light3);
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.3);
+        scene.add(ambientLight);
+
+        // Enhanced Materials - More vibrant Christmas colors
+        const goldMat = new THREE.MeshStandardMaterial({
+            color: 0xffd700,
+            metalness: 0.9,
+            roughness: 0.2,
+            emissive: 0xffd700,
+            emissiveIntensity: 0.3
+        });
+        const redMat = new THREE.MeshStandardMaterial({
+            color: 0xff1744,
+            metalness: 0.8,
+            roughness: 0.3,
+            emissive: 0xff1744,
+            emissiveIntensity: 0.2
+        });
+        const greenMat = new THREE.MeshStandardMaterial({
+            color: 0x2ecc71,
+            metalness: 0.3,
+            roughness: 0.6,
+            emissive: 0x1e8449,
+            emissiveIntensity: 0.1
+        });
+        const blueMat = new THREE.MeshStandardMaterial({
+            color: 0x3498db,
+            metalness: 0.7,
+            roughness: 0.3,
+            emissive: 0x2980b9,
+            emissiveIntensity: 0.2
+        });
+        const silverMat = new THREE.MeshStandardMaterial({
+            color: 0xc0c0c0,
+            metalness: 1,
+            roughness: 0.1,
+            emissive: 0xe8e8e8,
+            emissiveIntensity: 0.15
+        });
+        const purpleMat = new THREE.MeshStandardMaterial({
+            color: 0x9b59b6,
+            metalness: 0.7,
+            roughness: 0.3,
+            emissive: 0x8e44ad,
+            emissiveIntensity: 0.2
+        });
+        // Bell material - shiny metallic gold
+        const bellMat = new THREE.MeshStandardMaterial({
+            color: 0xffd700,
+            metalness: 1,
+            roughness: 0.1,
+            emissive: 0xffd700,
+            emissiveIntensity: 0.4
+        });
+        // Star material - bright and glowing
+        const starMat = new THREE.MeshStandardMaterial({
+            color: 0xffd700,
+            metalness: 0.8,
+            roughness: 0.2,
+            emissive: 0xffd700,
+            emissiveIntensity: 0.5
+        });
+
+        // Function to create a jingle bell (sphere with loop on top)
+        function createJingleBell(size) {
+            const bellGroup = new THREE.Group();
+
+            // Bell body (sphere)
+            const bellBody = new THREE.Mesh(
+                new THREE.SphereGeometry(size, 16, 16),
+                bellMat
+            );
+            bellBody.position.y = 0;
+            bellGroup.add(bellBody);
+
+            // Bell loop/handle (torus)
+            const bellLoop = new THREE.Mesh(
+                new THREE.TorusGeometry(size * 0.3, size * 0.08, 8, 16),
+                bellMat
+            );
+            bellLoop.rotation.x = Math.PI / 2;
+            bellLoop.position.y = size * 0.8;
+            bellGroup.add(bellLoop);
+
+            // Bell clapper (small sphere inside)
+            const clapper = new THREE.Mesh(
+                new THREE.SphereGeometry(size * 0.15, 8, 8),
+                new THREE.MeshStandardMaterial({
+                    color: 0x333333,
+                    metalness: 0.8,
+                    roughness: 0.3
+                })
+            );
+            clapper.position.y = -size * 0.3;
+            bellGroup.add(clapper);
+
+            return bellGroup;
+        }
+
+        // Function to create a proper 5-pointed 3D star shape
+        function createStar(size) {
+            const shape = new THREE.Shape();
+            const spikes = 5;
+            const outerRadius = size;
+            const innerRadius = size * 0.4;
+
+            for (let i = 0; i < spikes * 2; i++) {
+                const radius = i % 2 === 0 ? outerRadius : innerRadius;
+                const angle = (i / (spikes * 2)) * Math.PI * 2 - Math.PI / 2;
+                const x = Math.cos(angle) * radius;
+                const y = Math.sin(angle) * radius;
+                if (i === 0) shape.moveTo(x, y);
+                else shape.lineTo(x, y);
+            }
+            shape.closePath();
+
+            const extrudeSettings = {
+                steps: 1,
+                depth: size * 0.3,
+                bezelEnabled: true,
+                bevelThickness: size * 0.1,
+                bevelSize: size * 0.1,
+                bevelOffset: 0,
+                bevelSegments: 3
+            };
+
+            const geometry = new THREE.ExtrudeGeometry(shape, extrudeSettings);
+            const mesh = new THREE.Mesh(geometry, starMat);
+
+            // Center the star
+            geometry.center();
+
+            return mesh;
+        }
+
+        function initTree() {
+            // Create a proper conical Christmas tree shape
+            for (let i = 0; i < COUNT; i++) {
+                // Strict conical distribution - wider at bottom, narrower at top
+                const h = Math.random() * 14; // Height from 0 to 14
+                const normalizedH = h / 14; // 0 to 1
+
+                // Strict cone: radius decreases linearly with height
+                // Base radius = 5.5, top radius = 0.3
+                const maxRadius = 5.5 * (1 - normalizedH * 0.945);
+                // Use square root for more even distribution within circle
+                const r = Math.sqrt(Math.random()) * maxRadius;
+                const angle = Math.random() * Math.PI * 2;
+
+                const x = Math.cos(angle) * r;
+                const z = Math.sin(angle) * r;
+                const y = h - 7;
+
+                // More defined ornament types with distinct shapes
+                const rand = Math.random();
+                const sizeVariation = 0.7 + Math.random() * 0.6; // 0.7 to 1.3
+
+                let mesh;
+                let decorationType = 'ornament';
+
+                if (rand > 0.7) {
+                    // Jingle Bells (30% - circular bells)
+                    decorationType = 'bell';
+                    mesh = createJingleBell(0.12 * sizeVariation);
+                    mesh.position.set(x, y, z);
+                } else if (rand > 0.5) {
+                    // Stars (20% - defined star shapes)
+                    decorationType = 'star';
+                    mesh = createStar(0.1 * sizeVariation);
+                    mesh.position.set(x, y, z);
+                } else if (rand > 0.35) {
+                    // Spheres (15% - classic round ornaments)
+                    decorationType = 'ornament';
+                    const size = 0.1 * sizeVariation;
+                    mesh = new THREE.Mesh(
+                        new THREE.SphereGeometry(size, 16, 16),
+                        goldMat
+                    );
+                    mesh.position.set(x, y, z);
+                } else if (rand > 0.2) {
+                    // Small boxes (15% - presents/gifts)
+                    decorationType = 'present';
+                    const size = 0.12 * sizeVariation;
+                    mesh = new THREE.Mesh(
+                        new THREE.BoxGeometry(size, size, size),
+                        redMat
+                    );
+                    mesh.position.set(x, y, z);
+                } else {
+                    // Cones (20% - tree needles for texture)
+                    decorationType = 'needle';
+                    mesh = new THREE.Mesh(
+                        new THREE.ConeGeometry(0.08 * sizeVariation, 0.25 * sizeVariation, 6),
+                        greenMat
+                    );
+                    mesh.position.set(x, y, z);
+                }
+
+                // Color variation for ornaments and presents (bells and stars keep their colors)
+                if (decorationType === 'ornament') {
+                    const colorRand = Math.random();
+                    if (colorRand > 0.5) {
+                        mesh.material = goldMat;
+                    } else if (colorRand > 0.3) {
+                        mesh.material = redMat;
+                    } else if (colorRand > 0.15) {
+                        mesh.material = blueMat;
+                    } else {
+                        mesh.material = silverMat;
+                    }
+                } else if (decorationType === 'present') {
+                    const colorRand = Math.random();
+                    if (colorRand > 0.5) {
+                        mesh.material = redMat;
+                    } else if (colorRand > 0.25) {
+                        mesh.material = blueMat;
+                    } else {
+                        mesh.material = purpleMat;
+                    }
+                }
+
+                // Add random rotation for more natural look
+                mesh.rotation.x = Math.random() * Math.PI;
+                mesh.rotation.y = Math.random() * Math.PI;
+                mesh.rotation.z = Math.random() * Math.PI;
+
+                treeGroup.add(mesh);
+                objects.push(mesh);
+                initialPos.push(new THREE.Vector3(x, y, z));
+                // Initialize velocity for scatter effect (randomized outward direction)
+                // More randomized scatter with faster speed
+                const direction = new THREE.Vector3(
+                    (Math.random() - 0.5) * 2,
+                    (Math.random() - 0.5) * 2,
+                    (Math.random() - 0.5) * 2
+                ).normalize().multiplyScalar(0.5 + Math.random() * 0.3); // Random speed between 0.5 and 0.8
+                velocities.push(direction);
+            }
+
+            // Enhanced Star Topper - use the improved 5-pointed star function
+            const topper = createStar(1.0);
+            topper.position.set(0, 7.5, 0);
+            treeGroup.add(topper);
+            objects.push(topper);
+            initialPos.push(new THREE.Vector3(0, 7.5, 0));
+            // Random velocity for star too
+            const topperVel = new THREE.Vector3(
+                (Math.random() - 0.5) * 2,
+                (Math.random() - 0.5) * 2,
+                (Math.random() - 0.5) * 2
+            ).normalize().multiplyScalar(0.5 + Math.random() * 0.3);
+            velocities.push(topperVel);
+        }
+
+        initTree();
+
+        // Create presents after scene is initialized
+        createPresents();
+
+        // --- Hand Controls ---
+        const videoElement = document.getElementById('webcam');
+        const hands = new Hands({ locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}` });
+        hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.6 });
+
+        hands.onResults((res) => {
+            if (res.multiHandLandmarks && res.multiHandLandmarks.length > 0) {
+                const pts = res.multiHandLandmarks[0];
+                // Rotation (Palm Center)
+                rotationY = (pts[9].x - 0.5) * 5;
+                rotationX = (pts[9].y - 0.5) * 3;
+                // Thumb-Index distance for pinch detection
+                const thumbIndexDist = Math.hypot(pts[4].x - pts[8].x, pts[4].y - pts[8].y);
+
+                // Check distances between multiple fingers to detect closed hand (fist)
+                const thumbMiddleDist = Math.hypot(pts[4].x - pts[12].x, pts[4].y - pts[12].y);
+                const indexMiddleDist = Math.hypot(pts[8].x - pts[12].x, pts[8].y - pts[12].y);
+                const middleRingDist = Math.hypot(pts[12].x - pts[16].x, pts[12].y - pts[16].y);
+
+                // Pinch: thumb and index finger close together
+                isPinched = thumbIndexDist < 0.08;
+
+                // Closed hand/fist: all fingers close together (all distances small)
+                const isHandClosed = thumbIndexDist < 0.12 && thumbMiddleDist < 0.12 &&
+                    indexMiddleDist < 0.12 && middleRingDist < 0.12;
+
+                // Scatter when opening hands (not closed, not pinching)
+                // Keep scattered when pinching (viewing image)
+                // Only reassemble when hand is fully closed (fist)
+                if (isHandClosed) {
+                    // Close hand/fist = reassemble tree
+                    isScattered = false;
+                    scatterStopped = false;
+                    scatterDuration = 0;
+                } else if (isPinched) {
+                    // Pinch = keep scattered (viewing image)
+                    isScattered = true;
+                } else {
+                    // Open hands = scatter
+                    const shouldScatter = thumbIndexDist > 0.2;
+                    if (shouldScatter && !isScattered) {
+                        // Start scattering with random duration
+                        scatterStartTime = Date.now();
+                        scatterDuration = 0.5 + Math.random() * 0.5; // Random between 0.5-1s
+                        scatterStopped = false;
+
+                        // RE-INITIALIZE VELOCITIES for a new scatter
+                        objects.forEach((obj, i) => {
+                            velocities[i].set(
+                                (Math.random() - 0.5) * 2,
+                                (Math.random() - 0.5) * 2,
+                                (Math.random() - 0.5) * 2
+                            ).normalize().multiplyScalar(0.5 + Math.random() * 0.3);
+                        });
+                    }
+                    isScattered = shouldScatter;
+                }
+
+                // Show/hide presents based on scatter state (hide when pinching to view image)
+                presents.forEach((presentGroup) => {
+                    presentGroup.visible = !isPinched;
+                });
+
+                // Hide thumbnail gallery when scattered (show only 3D frames)
+                if (isScattered && !isPinched) {
+                    thumbnailGallery.classList.add('hidden');
+                } else {
+                    thumbnailGallery.classList.remove('hidden');
+                }
+
+                // Select image based on hand X position (left to right) - simple and intuitive!
+                if (isScattered && !isPinched) {
+                    const handX = pts[9].x; // Palm center X position (0 = left, 1 = right)
+
+                    // Directly map hand X position to frame index (0-6)
+                    // Left side of screen = image 1, Right side = image 7
+                    let newIndex = Math.floor(handX * imagePaths.length);
+                    newIndex = Math.max(0, Math.min(newIndex, imagePaths.length - 1)); // Clamp between 0 and 6
+
+                    // Smooth transition between selections
+                    if (newIndex !== selectedImageIndex) {
+                        selectedImageIndex = newIndex;
+                        updateSelectedThumbnail();
+                        updateSelectedPresent();
+                        pinchImage.src = imagePaths[selectedImageIndex];
+                    }
+                } else if (!isScattered && !isPinched) {
+                    // When not scattered, also use X position for selection (if you want to keep selection)
+                    const handX = pts[9].x;
+                    const newIndex = Math.floor(handX * imagePaths.length);
+                    const clampedIndex = Math.max(0, Math.min(newIndex, imagePaths.length - 1));
+                    if (clampedIndex !== selectedImageIndex) {
+                        selectedImageIndex = clampedIndex;
+                        updateSelectedThumbnail();
+                        updateSelectedPresent();
+                        pinchImage.src = imagePaths[selectedImageIndex];
+                    }
+                }
+
+                if (isPinched) {
+                    pinchImage.src = imagePaths[selectedImageIndex];
+                    pinchImage.classList.add('show');
+                    presents.forEach((presentGroup) => {
+                        presentGroup.visible = false;
+                    });
+                    thumbnailGallery.classList.remove('show');
+                } else {
+                    pinchImage.classList.remove('show');
+                }
+            } else {
+                // No hand detected, hide everything
+                isPinched = false;
+                isScattered = false;
+                pinchImage.classList.remove('show');
+                if (!isPinched) {
+                    presents.forEach((presentGroup) => {
+                        presentGroup.visible = true;
+                    });
+                }
+                thumbnailGallery.classList.remove('show');
+            }
+        });
+
+        new Camera(videoElement, { onFrame: async () => await hands.send({ image: videoElement }), width: 640, height: 480 }).start();
+
+        function animate() {
+            requestAnimationFrame(animate);
+
+            // Interaction: Smooth follow
+            treeGroup.rotation.y += (rotationY - treeGroup.rotation.y) * 0.08;
+            treeGroup.rotation.x += (rotationX - treeGroup.rotation.x) * 0.08;
+
+            // Check if scatter should stop after duration (once for all objects)
+            if (isScattered && scatterStartTime > 0 && scatterDuration > 0) {
+                const scatterElapsed = (Date.now() - scatterStartTime) / 1000; // seconds
+                if (!scatterStopped && scatterElapsed > scatterDuration) {
+                    scatterStopped = true;
+                    // Stop all velocities but keep positions
+                    velocities.forEach(v => v.set(0, 0, 0));
+                }
+            }
+
+            objects.forEach((obj, i) => {
+                if (isScattered) {
+                    if (!scatterStopped) {
+                        // Apply velocity to scatter outward - faster and more randomized
+                        const scatterSpeed = velocities[i].clone().multiplyScalar(3.0);
+                        obj.position.add(scatterSpeed);
+                        // More randomized rotation
+                        obj.rotation.z += 0.15 + Math.random() * 0.15;
+                        obj.rotation.x += 0.08 + Math.random() * 0.1;
+                        obj.rotation.y += 0.08 + Math.random() * 0.1;
+                    }
+                } else {
+                    // Smoothly return to initial position
+                    const targetPos = initialPos[i];
+                    obj.position.lerp(targetPos, 0.2);
+                    obj.rotation.z *= 0.85;
+                    obj.rotation.x *= 0.85;
+                    obj.rotation.y *= 0.85;
+                }
+            });
+
+            // Animate presents - add floating/rotation animation
+            presents.forEach((presentGroup, idx) => {
+                if (presentGroup.visible) {
+                    // Add subtle floating/rotation animation
+                    const time = Date.now() * 0.001;
+                    presentGroup.rotation.y += 0.01;
+                    presentGroup.rotation.x += Math.sin(time + idx) * 0.005;
+
+                    if (isScattered) {
+                        presentGroup.position.y += Math.sin(time * 0.5 + idx) * 0.02;
+                    }
+
+                    // Smooth scale animation for selection - bigger when scattered to "find" it
+                    const highlightFactor = isScattered ? 2.5 : 1.2;
+                    const targetScale = idx === selectedImageIndex ? highlightFactor : 1.0;
+                    presentGroup.scale.lerp(new THREE.Vector3(targetScale, targetScale, targetScale), 0.1);
+                } else {
+                    // Reset scale when hidden
+                    presentGroup.scale.lerp(new THREE.Vector3(1, 1, 1), 0.1);
+                }
+            });
+
+            // Update present materials for selection
+            updateSelectedPresent();
+
+            composer.render();
+        }
+        animate();
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            composer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+
+</html>
